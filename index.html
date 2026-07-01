@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+<title>Gnoti</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div id="welcome">
+  <div class="welcome-wordmark">Gnoti<span>.</span></div>
+  <div class="welcome-badge">Personal</div>
+  <div class="welcome-sub">Loading your coach…</div>
+</div>
+
+<div id="screen-onboard">
+  <button class="ob-back" onclick="obBack()">← back</button>
+  <div class="ob-body" id="ob-body"></div>
+  <div class="ob-footer" id="ob-footer"></div>
+</div>
+
+<div id="app">
+  <div class="header">
+    <div class="wordmark">Gnoti<span>.</span></div>
+    <div style="display:flex;align-items:center;gap:10px;">
+      <div class="badge">Personal</div>
+    </div>
+  </div>
+
+  <div class="tabs">
+    <button class="tab active" id="tab-today" onclick="switchTab('today')">Today</button>
+    <button class="tab" id="tab-history" onclick="switchTab('history')">History</button>
+    <button class="tab" id="tab-plan" onclick="switchTab('plan')">Plan</button>
+  </div>
+
+  <div class="view active" id="view-today"></div>
+  <div class="view" id="view-history"></div>
+  <div class="view" id="view-plan"></div>
+</div>
+
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
