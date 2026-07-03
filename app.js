@@ -64,9 +64,36 @@ function getTodaySession() {
 /* ════════════════════════════════════════════════════
    ONBOARDING
    ════════════════════════════════════════════════════ */
-const OB_STEPS = ['welcome','name','q1','q2','q3','inferring','confirm','commit'];
+// Mutable: rebuilt once goal weights are known, to splice in a baseline
+// step per high-priority category (see proceedFromConfirm).
+let OB_STEPS = ['welcome','name','q1','q2','q3','inferring','confirm','commit'];
 let obStep = 0;
 let obData = {};
+// Live draft for the button-choice fields (cadence/direction) on whichever
+// baseline step is currently showing — text inputs don't need this since,
+// like q1/q2/q3, they're only read from the DOM at Continue time.
+let obBaselineDraft = {};
+let obBaselineDraftCategory = null;
+
+function ensureBaselineDraft(category) {
+  if (obBaselineDraftCategory !== category) {
+    obBaselineDraft = { ...((obData.baselines && obData.baselines[category]) || {}) };
+    obBaselineDraftCategory = category;
+  }
+}
+
+// Mirrors saveFieldInputs() in daily logging: choice buttons trigger a
+// re-render to show their selected state, which rebuilds the DOM — so any
+// typed text must be captured into obBaselineDraft first or it's lost.
+function saveBaselineTextInputs() {
+  document.querySelectorAll('[data-baseline-field]').forEach(el => { obBaselineDraft[el.dataset.baselineField] = el.value; });
+}
+
+function setBaselineChoice(field, value) {
+  saveBaselineTextInputs();
+  obBaselineDraft[field] = value;
+  renderOb();
+}
 
 function startOnboarding() {
   document.getElementById('screen-onboard').classList.add('active');
@@ -138,7 +165,12 @@ function renderOb() {
         <div class="weight-reasoning">${w.reasoning}</div>
       </div>
     `;
-    footer.innerHTML = `<button class="ob-continue" onclick="obNext()">That's about right →</button><button class="ob-skip" onclick="retryInference()">Doesn't feel right</button>`;
+    footer.innerHTML = `<button class="ob-continue" onclick="proceedFromConfirm()">That's about right →</button><button class="ob-skip" onclick="retryInference()">Doesn't feel right</button>`;
+    return;
+  }
+
+  if (step.startsWith('baseline_')) {
+    renderBaselineStep(step.replace('baseline_', ''), body, footer);
     return;
   }
 
@@ -153,6 +185,77 @@ function obNext() { obStep++; renderOb(); }
 function obBack() { if (obStep>0) { obStep--; renderOb(); } }
 function obSaveName() { const v = document.getElementById('ob-name').value.trim(); if (!v) return; obData.name = v; obNext(); }
 function obSaveQ(key) { obData[key] = document.getElementById('ob-'+key).value.trim(); obNext(); }
+
+// Once weights are confirmed, splice in one baseline step per
+// high-priority category (see baselines.js) between 'confirm' and
+// 'commit'. Rebuilt fresh each time in case the user went back and
+// re-ran inference with a different result.
+function proceedFromConfirm() {
+  const highPriority = Baselines.getHighPriorityCategories(obData.weighting.weights);
+  obData.baselines = Baselines.emptyBaselines(highPriority);
+  OB_STEPS = ['welcome','name','q1','q2','q3','inferring','confirm', ...highPriority.map(c => 'baseline_' + c), 'commit'];
+  obStep = OB_STEPS.indexOf('confirm') + 1;
+  renderOb();
+}
+
+function renderBaselineStep(category, body, footer) {
+  ensureBaselineDraft(category);
+  const existing = obBaselineDraft;
+  const label = CATEGORIES[category].label;
+
+  const choiceButtons = (field, options) => `
+    <div class="compliance-grid">
+      ${options.map(opt => `<button class="comp-btn ${obBaselineDraft[field]===opt?'selected':''}" onclick="setBaselineChoice('${field}','${opt}')"><div class="comp-btn-label">${opt.replace(/_/g,' ')}</div></button>`).join('')}
+    </div>`;
+
+  let fieldsHtml = '';
+  if (category === 'composition') {
+    fieldsHtml = `
+      <input class="ob-input" style="margin-bottom:12px;" data-baseline-field="bodyWeight" placeholder="Current body weight (e.g. 182 lbs) — optional" value="${existing.bodyWeight ?? ''}">
+      <input class="ob-input" style="margin-bottom:16px;" data-baseline-field="waistMeasurement" placeholder="Waist measurement (e.g. 34 in) — optional" value="${existing.waistMeasurement ?? ''}">
+      <div style="font-size:11px;font-weight:500;color:#4a5568;letter-spacing:0.3px;margin-bottom:10px;">How often do you plan to measure? (optional)</div>
+      ${choiceButtons('measurementCadence', Baselines.CADENCE_OPTIONS.slice(0,3))}
+    `;
+  } else if (category === 'performance') {
+    fieldsHtml = `
+      <input class="ob-input" style="margin-bottom:12px;" data-baseline-field="targetName" placeholder="Target name (e.g. Sub-25 5k) — optional" value="${existing.targetName ?? ''}">
+      <input class="ob-input" style="margin-bottom:12px;" data-baseline-field="metricName" placeholder="Metric (e.g. 5k time) — optional" value="${existing.metricName ?? ''}">
+      <input class="ob-input" style="margin-bottom:16px;" data-baseline-field="unit" placeholder="Unit (e.g. minutes) — optional" value="${existing.unit ?? ''}">
+      <div style="font-size:11px;font-weight:500;color:#4a5568;letter-spacing:0.3px;margin-bottom:10px;">Direction of improvement (optional)</div>
+      ${choiceButtons('direction', Baselines.DIRECTION_OPTIONS)}
+      <div style="height:14px;"></div>
+      <input class="ob-input" style="margin-bottom:12px;" data-baseline-field="baselineValue" placeholder="Where are you now? — optional" value="${existing.baselineValue ?? ''}">
+      <input class="ob-input" style="margin-bottom:16px;" data-baseline-field="targetValue" placeholder="Where do you want to be? — optional" value="${existing.targetValue ?? ''}">
+      <div style="font-size:11px;font-weight:500;color:#4a5568;letter-spacing:0.3px;margin-bottom:10px;">How often will you retest? (optional)</div>
+      ${choiceButtons('retestCadence', Baselines.CADENCE_OPTIONS)}
+    `;
+  } else if (category === 'capacity') {
+    fieldsHtml = `
+      <input class="ob-input" style="margin-bottom:12px;" data-baseline-field="currentWeeklySessions" placeholder="Current sessions per week (e.g. 4) — optional" value="${existing.currentWeeklySessions ?? ''}">
+      <input class="ob-input" style="margin-bottom:12px;" data-baseline-field="currentWeeklyMinutes" placeholder="Current minutes per week (e.g. 240) — optional" value="${existing.currentWeeklyMinutes ?? ''}">
+      <input class="ob-input" data-baseline-field="desiredWeeklyCapacity" placeholder="Sustainable sessions/week you're aiming for — optional" value="${existing.desiredWeeklyCapacity ?? ''}">
+    `;
+  } else if (category === 'wellbeing') {
+    fieldsHtml = `
+      <textarea class="ob-textarea" style="margin-bottom:12px;" data-baseline-field="desiredFeltState" placeholder="How do you want to feel day to day? — optional">${existing.desiredFeltState ?? ''}</textarea>
+      <textarea class="ob-textarea" style="margin-bottom:12px;" data-baseline-field="warningSigns" placeholder="Your early warning signs something's off? — optional">${existing.warningSigns ?? ''}</textarea>
+      <textarea class="ob-textarea" data-baseline-field="protectAgainst" placeholder="What should this system protect you against? — optional">${existing.protectAgainst ?? ''}</textarea>
+    `;
+  }
+
+  body.innerHTML = `
+    <div class="ob-q">Since ${label} matters most to you, a quick baseline.</div>
+    <div class="ob-hint" style="margin-bottom:14px;">Everything here is optional — skip anything you don't know. Nothing is guessed on your behalf.</div>
+    ${fieldsHtml}
+  `;
+  footer.innerHTML = `<button class="ob-continue" onclick="obSaveBaseline('${category}')">Continue →</button>`;
+}
+
+function obSaveBaseline(category) {
+  saveBaselineTextInputs();
+  obData.baselines[category] = Baselines.parseBaselineForCategory(category, obBaselineDraft);
+  obNext();
+}
 
 async function startInference() {
   obData.q3 = document.getElementById('ob-q3').value.trim();
@@ -202,6 +305,7 @@ function retryInference() {
 function completeOnboarding() {
   G.profile = { name: obData.name, q1: obData.q1, q2: obData.q2, q3: obData.q3, createdAt: new Date().toISOString() };
   G.weighting = obData.weighting;
+  G.baselines = obData.baselines;
   save();
   document.getElementById('screen-onboard').classList.remove('active');
   document.getElementById('app').style.display = 'flex';
