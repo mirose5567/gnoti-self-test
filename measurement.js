@@ -262,6 +262,31 @@
     return flags;
   }
 
+  function pct(x) { return (x === null || x === undefined) ? 'n/a' : `${Math.round(x * 100)}%`; }
+
+  // Formats a MeasurementState into the exact text block the coaching
+  // prompt embeds. Kept here (not in app.js) so the wording that enforces
+  // "narrate the computed state, don't re-derive it" and "no outcome claim
+  // when outcome confidence is none" is a pure, testable function rather
+  // than an inline template string.
+  function formatComputedStateForPrompt(state) {
+    const adherence7 = state.globalAdherence.find(a => a.windowDays === 7);
+    const adherence30 = state.globalAdherence.find(a => a.windowDays === 30);
+    const adherenceAll = state.globalAdherence.find(a => a.windowDays === null);
+    const deltaAll = state.deltaTrends.find(d => d.windowDays === null);
+    const responseAll = state.responseRates.find(r => r.windowDays === null);
+    const noOutcomeData = state.confidence.deltaTrend === 'none';
+
+    return [
+      'COMPUTED STATE (deterministic, computed from logged history — this is ground truth; narrate it, do not recompute or second-guess it from the raw history below):',
+      `- Process evidence (adherence/consistency): 7-day ${pct(adherence7.adherenceRate)}, 30-day ${pct(adherence30.adherenceRate)}, all-time ${pct(adherenceAll.adherenceRate)} (${adherenceAll.fullCount}/${adherenceAll.expectedTrainingDays} full sessions). Current streak: ${state.streaksGaps.currentStreak}. Days since last log: ${state.streaksGaps.currentGapDays === null ? 'n/a' : state.streaksGaps.currentGapDays}.`,
+      `- Outcome evidence (before/after self-ratings): ${deltaAll.sampleSize} logged pairs, mean shift ${deltaAll.meanDelta === null ? 'n/a' : deltaAll.meanDelta.toFixed(2)}, trend "${deltaAll.direction}", positive response rate ${pct(responseAll.positiveRate)}, negative response rate ${pct(responseAll.negativeRate)}. Outcome confidence: ${state.confidence.deltaTrend}${noOutcomeData ? ' — there is no before/after data yet, so no outcome claim of any kind is supported' : ''}.`,
+      `- Subjective response: ${state.dataQuality.logsWithObservation}/${state.dataQuality.totalLogs} logs include a personal observation. These are their own words — report them as their own words, never as a diagnosis or an inferred cause.`,
+      `- Confidence: overall ${state.confidence.overall}, process ${state.confidence.adherence}, outcome ${state.confidence.deltaTrend}, category-support ${state.confidence.categorySupport}.`,
+      `- Unknowns/flags: ${state.flags.length ? state.flags.join(', ') : 'none'}.`,
+    ].join('\n');
+  }
+
   function diffMeasurementState(previous, current) {
     if (!previous) {
       return { hasPrevious: false, adherenceRateChange: null, currentStreakChange: null, newFlags: [...current.flags], clearedFlags: [] };
@@ -316,6 +341,7 @@
 
   const api = {
     computeMeasurementState,
+    formatComputedStateForPrompt,
     normalizeLog,
     getExpectedTrainingDays,
     DEFAULT_SCHEDULE_TYPES,

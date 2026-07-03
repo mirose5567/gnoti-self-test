@@ -9,7 +9,7 @@
    ════════════════════════════════════════════════════ */
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { computeMeasurementState } = require('./measurement.js');
+const { computeMeasurementState, formatComputedStateForPrompt } = require('./measurement.js');
 const { SCENARIOS, ASOF } = require('./measurement.fixtures.js');
 
 function allTime(list) { return list.find(w => w.windowDays === null); }
@@ -136,6 +136,37 @@ test('scenario 6: logs with category weights show differentiated support', () =>
   assert.ok(byCategory.wellbeing.fieldFillRate > 0.9, 'wellbeing fields should be filled on nearly every log');
   assert.ok(byCategory.wellbeing.weightedSupportScore > byCategory.composition.weightedSupportScore);
   assert.ok(byCategory.capacity.weightedSupportScore > byCategory.performance.weightedSupportScore);
+});
+
+test('formatComputedStateForPrompt: includes all five evidence categories', () => {
+  const state = computeMeasurementState(SCENARIOS.highAdherencePositiveResponse.G, { asOfDate: ASOF });
+  const text = formatComputedStateForPrompt(state);
+  assert.match(text, /Process evidence/);
+  assert.match(text, /Outcome evidence/);
+  assert.match(text, /Subjective response/);
+  assert.match(text, /Confidence:/);
+  assert.match(text, /Unknowns\/flags/);
+});
+
+test('formatComputedStateForPrompt: handles null/empty state without throwing', () => {
+  const state = computeMeasurementState({ profile: null, weighting: null, logs: [] }, { asOfDate: ASOF });
+  assert.doesNotThrow(() => formatComputedStateForPrompt(state));
+  const text = formatComputedStateForPrompt(state);
+  assert.match(text, /n\/a/);
+});
+
+test('formatComputedStateForPrompt: forbids outcome claims when outcome confidence is none', () => {
+  const state = computeMeasurementState({ profile: null, weighting: null, logs: [] }, { asOfDate: ASOF });
+  assert.equal(state.confidence.deltaTrend, 'none');
+  const text = formatComputedStateForPrompt(state);
+  assert.match(text, /no outcome claim of any kind is supported/);
+});
+
+test('formatComputedStateForPrompt: does not include the outcome guardrail when outcome data exists', () => {
+  const state = computeMeasurementState(SCENARIOS.highAdherencePositiveResponse.G, { asOfDate: ASOF });
+  assert.notEqual(state.confidence.deltaTrend, 'none');
+  const text = formatComputedStateForPrompt(state);
+  assert.doesNotMatch(text, /no outcome claim of any kind is supported/);
 });
 
 test('changeSincePrevious reflects a real delta between two computations', () => {

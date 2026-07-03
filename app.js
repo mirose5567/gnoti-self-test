@@ -335,7 +335,8 @@ function renderToday() {
 
 function logRestDay() {
   const session = getTodaySession();
-  G.logs.unshift({ date: todayStr(), day: getDayKey(), type: 'rest', title: session.title, fields: {}, observation: '', coachNote: 'Rest day logged. Recovery is part of the program, not a break from it.', timestamp: new Date().toISOString() });
+  G.logs.unshift({ date: todayStr(), day: getDayKey(), type: 'rest', title: session.title, fields: {}, observation: '', coachNote: 'Rest day logged. Recovery is part of the program, not a break from it.', timestamp: new Date().toISOString(), planItemId: getDayKey(), categoryWeights: { ...G.weighting.weights } });
+  G.measurementState = Measurement.computeMeasurementState(G, { asOfDate: todayStr() });
   save();
   renderToday();
 }
@@ -363,10 +364,11 @@ function setDelta(dir, val) {
   renderToday();
 }
 
-function buildSystemPrompt(session) {
+function buildSystemPrompt(session, measurementState) {
   const history = G.logs.slice(0,8).map(l => `${l.date} [${l.title}] | ${JSON.stringify(l.fields)} | Observation: "${l.observation||''}"`).join('\n');
   const w = G.weighting.weights;
   const sortedCats = Object.entries(w).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`${CATEGORIES[k].label} (${v}%)`).join(', ');
+  const computedState = Measurement.formatComputedStateForPrompt(measurementState);
 
   return `You are Coach inside Gnoti — a personal training coach built around this specific person's schedule and goals. You are warm, honest, and direct. You never flatter without a specific reason.
 
@@ -379,14 +381,18 @@ Goal weighting: ${sortedCats}
 SCHEDULE PHILOSOPHY: ${SCHEDULE.philosophy}
 TODAY'S SESSION: ${session.title} — ${session.note}
 
-RECENT HISTORY:
+${computedState}
+
+RECENT HISTORY (raw, for specific color/detail only — the COMPUTED STATE above is the source of truth for any rate, trend, streak, or improvement/decline claim; do not recompute those from this raw list):
 ${history || 'No history yet — this is the first logged session.'}
 
 RESPONSE RULES:
 - 2 to 3 sentences maximum.
-- Ground every sentence in something specific from today's log or history — never generic.
+- Ground every sentence in something specific from today's log, the computed state, or history — never generic.
 - Weight your framing toward the categories that matter most to this person (see weighting above) — don't treat all signals as equally important.
 - Never say "great job" without a specific reason attached.
+- Keep process evidence (did they show up), outcome evidence (whether it's working, per before/after data), and their own subjective account distinct — don't blend them into one vague claim, and be explicit about your confidence when it's low.
+- If outcome confidence is "none", do not claim any outcome progress, improvement, or decline — say plainly that there isn't enough before/after data yet.
 - No lists, no headers.`;
 }
 
@@ -401,6 +407,11 @@ async function submitLog() {
   if (block) block.classList.add('visible');
   if (inner) inner.innerHTML = `<div class="loading-wrap"><div class="dots"><div class="dot"></div><div class="dot"></div><div class="dot"></div></div>reading your logs…</div>`;
 
+  // Computed from logs saved so far (today's entry hasn't been added yet) —
+  // this is the deterministic ground truth the coach narrates; the model
+  // never derives trends/rates itself.
+  const measurementState = Measurement.computeMeasurementState(G, { asOfDate: todayStr() });
+
   const userMsg = `Today's log:\nSession: ${session.title}\nFields: ${JSON.stringify(fieldValues)}\nObservation: "${obs || 'No specific observation added.'}"`;
 
   let coachText = '';
@@ -409,7 +420,7 @@ async function submitLog() {
     const res = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-api-key': API_KEY, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
-      body: JSON.stringify({ model: 'claude-sonnet-4-6', max_tokens: 200, system: buildSystemPrompt(session), messages: [{ role: 'user', content: userMsg }] })
+      body: JSON.stringify({ model: 'claude-sonnet-4-6', max_tokens: 200, system: buildSystemPrompt(session, measurementState), messages: [{ role: 'user', content: userMsg }] })
     });
     const data = await res.json();
     coachText = data.content?.[0]?.text || '';
@@ -421,7 +432,10 @@ async function submitLog() {
   currentCoachResponse = coachText;
   if (inner) inner.innerHTML = `<div class="coach-text">${coachText}</div>`;
 
-  G.logs.unshift({ date: todayStr(), day: getDayKey(), type: session.type, title: session.title, fields: {...fieldValues}, observation: obs, coachNote: coachText, timestamp: new Date().toISOString() });
+  G.logs.unshift({ date: todayStr(), day: getDayKey(), type: session.type, title: session.title, fields: {...fieldValues}, observation: obs, coachNote: coachText, timestamp: new Date().toISOString(), planItemId: getDayKey(), categoryWeights: { ...G.weighting.weights } });
+  // Recomputed to include today's just-saved log, so the next session's
+  // changeSincePrevious diffs against an up-to-date snapshot.
+  G.measurementState = Measurement.computeMeasurementState(G, { asOfDate: todayStr() });
   save();
   logSubmitted = true;
   fieldValues = {};
