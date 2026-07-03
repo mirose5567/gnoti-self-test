@@ -4,12 +4,16 @@
 const SCHEDULE = {
   philosophy: "A sustainable system for becoming leaner and more athletic while building real self-knowledge over time. Performance, mobility, and how the body actually feels take priority over any single number on a scale. Weekends and consistency matter more than any single hard session.",
   week: {
-    Mon: { type: "hyrox", title: "HYROX Class", note: "Functional endurance day. Manage effort across stations — don't blow up early." },
-    Tue: { type: "combat", title: "Bags Class", note: "Boxing conditioning. Hands up, footwork sharp, pace yourself through the rounds." },
+    // categoryWeights: 0-1 per category — how much this session type is
+    // actually about each one, independent of what the athlete says
+    // matters to them (see G.weighting). Optional per item; Rest days
+    // intentionally have none (see measurement.js's "unknown" handling).
+    Mon: { type: "hyrox", title: "HYROX Class", note: "Functional endurance day. Manage effort across stations — don't blow up early.", categoryWeights: { composition: 0.3, performance: 0.6, capacity: 0.8, wellbeing: 0.2 } },
+    Tue: { type: "combat", title: "Bags Class", note: "Boxing conditioning. Hands up, footwork sharp, pace yourself through the rounds.", categoryWeights: { composition: 0.3, performance: 0.6, capacity: 0.5, wellbeing: 0.3 } },
     Wed: { type: "rest", title: "Rest", note: "Full rest day. Recovery is part of the training, not a break from it." },
-    Thu: { type: "strength", title: "Strength Class", note: "Build and maintain. Quality reps over ego lifting." },
-    Fri: { type: "combat", title: "Mitts Class", note: "Often the most depleted day of the week — pay attention to how the body responds here." },
-    Sat: { type: "active", title: "Sailing", note: "Active recovery — different movement pattern, low structured intensity." },
+    Thu: { type: "strength", title: "Strength Class", note: "Build and maintain. Quality reps over ego lifting.", categoryWeights: { composition: 0.4, performance: 0.7, capacity: 0.2, wellbeing: 0.2 } },
+    Fri: { type: "combat", title: "Mitts Class", note: "Often the most depleted day of the week — pay attention to how the body responds here.", categoryWeights: { composition: 0.2, performance: 0.5, capacity: 0.4, wellbeing: 0.4 } },
+    Sat: { type: "active", title: "Sailing", note: "Active recovery — different movement pattern, low structured intensity.", categoryWeights: { composition: 0.1, performance: 0.1, capacity: 0.3, wellbeing: 0.6 } },
     Sun: { type: "rest", title: "Rest", note: "Full rest day before the week resets." },
   },
   stepGoal: 10000,
@@ -31,6 +35,16 @@ const CATEGORY_FIELDS = {
   capacity: [{ id: "delta", label: "Going in / coming out" }, { id: "load", label: "Training load note" }],
   wellbeing: [{ id: "sleep", label: "Sleep quality" }, { id: "energy", label: "Energy level" }, { id: "pain", label: "Pain / soreness flag" }],
 };
+
+// Derives the day-keyed maps Measurement expects from the real SCHEDULE,
+// so editing SCHEDULE here actually takes effect in MeasurementState
+// instead of silently falling back to measurement.js's own defaults.
+function measurementOptions() {
+  return {
+    schedule: Object.fromEntries(Object.entries(SCHEDULE.week).map(([day, s]) => [day, s.type])),
+    planCategoryWeights: Object.fromEntries(Object.entries(SCHEDULE.week).map(([day, s]) => [day, s.categoryWeights])),
+  };
+}
 
 /* ════════════════════════════════════════════════════
    STATE
@@ -336,7 +350,7 @@ function renderToday() {
 function logRestDay() {
   const session = getTodaySession();
   G.logs.unshift({ date: todayStr(), day: getDayKey(), type: 'rest', title: session.title, fields: {}, observation: '', coachNote: 'Rest day logged. Recovery is part of the program, not a break from it.', timestamp: new Date().toISOString(), planItemId: getDayKey(), categoryWeights: { ...G.weighting.weights } });
-  G.measurementState = Measurement.computeMeasurementState(G, { asOfDate: todayStr() });
+  G.measurementState = Measurement.computeMeasurementState(G, { asOfDate: todayStr(), ...measurementOptions() });
   save();
   renderToday();
 }
@@ -410,7 +424,7 @@ async function submitLog() {
   // Computed from logs saved so far (today's entry hasn't been added yet) —
   // this is the deterministic ground truth the coach narrates; the model
   // never derives trends/rates itself.
-  const measurementState = Measurement.computeMeasurementState(G, { asOfDate: todayStr() });
+  const measurementState = Measurement.computeMeasurementState(G, { asOfDate: todayStr(), ...measurementOptions() });
 
   const userMsg = `Today's log:\nSession: ${session.title}\nFields: ${JSON.stringify(fieldValues)}\nObservation: "${obs || 'No specific observation added.'}"`;
 
@@ -435,7 +449,7 @@ async function submitLog() {
   G.logs.unshift({ date: todayStr(), day: getDayKey(), type: session.type, title: session.title, fields: {...fieldValues}, observation: obs, coachNote: coachText, timestamp: new Date().toISOString(), planItemId: getDayKey(), categoryWeights: { ...G.weighting.weights } });
   // Recomputed to include today's just-saved log, so the next session's
   // changeSincePrevious diffs against an up-to-date snapshot.
-  G.measurementState = Measurement.computeMeasurementState(G, { asOfDate: todayStr() });
+  G.measurementState = Measurement.computeMeasurementState(G, { asOfDate: todayStr(), ...measurementOptions() });
   save();
   logSubmitted = true;
   fieldValues = {};

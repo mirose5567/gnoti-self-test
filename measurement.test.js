@@ -9,7 +9,7 @@
    ════════════════════════════════════════════════════ */
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { computeMeasurementState, formatComputedStateForPrompt } = require('./measurement.js');
+const { computeMeasurementState, formatComputedStateForPrompt, validatePlanCategoryWeights } = require('./measurement.js');
 const { SCENARIOS, ASOF } = require('./measurement.fixtures.js');
 
 function allTime(list) { return list.find(w => w.windowDays === null); }
@@ -167,6 +167,94 @@ test('formatComputedStateForPrompt: does not include the outcome guardrail when 
   assert.notEqual(state.confidence.deltaTrend, 'none');
   const text = formatComputedStateForPrompt(state);
   assert.doesNotMatch(text, /no outcome claim of any kind is supported/);
+});
+
+test('validatePlanCategoryWeights: valid inputs', () => {
+  assert.equal(validatePlanCategoryWeights(undefined).valid, true);
+  assert.equal(validatePlanCategoryWeights(null).valid, true);
+  assert.equal(validatePlanCategoryWeights({}).valid, true);
+  assert.equal(validatePlanCategoryWeights({ wellbeing: 1 }).valid, true);
+  assert.equal(validatePlanCategoryWeights({ composition: 0, performance: 0.5, capacity: 1, wellbeing: 0.25 }).valid, true);
+});
+
+test('validatePlanCategoryWeights: invalid inputs', () => {
+  assert.equal(validatePlanCategoryWeights({ composition: 1.5 }).valid, false);
+  assert.equal(validatePlanCategoryWeights({ composition: -0.1 }).valid, false);
+  assert.equal(validatePlanCategoryWeights({ composition: '0.5' }).valid, false);
+  assert.equal(validatePlanCategoryWeights({ composition: NaN }).valid, false);
+  assert.equal(validatePlanCategoryWeights({ madeUpCategory: 0.5 }).valid, false);
+  assert.equal(validatePlanCategoryWeights('not an object').valid, false);
+  assert.equal(validatePlanCategoryWeights([0.5]).valid, false);
+  assert.equal(validatePlanCategoryWeights(42).valid, false);
+});
+
+test('planCategorySupport: known weights average correctly across logs', () => {
+  const G = {
+    profile: { createdAt: '2026-06-08T00:00:00.000Z' },
+    weighting: null,
+    logs: [
+      { date: '2026-06-08', day: 'Mon', type: 'hyrox', title: 'HYROX Class', fields: {}, observation: '' },
+      { date: '2026-06-09', day: 'Tue', type: 'combat', title: 'Bags Class', fields: {}, observation: '' },
+      { date: '2026-06-10', day: 'Wed', type: 'rest', title: 'Rest', fields: {}, observation: '' },
+    ],
+  };
+  const state = computeMeasurementState(G, { asOfDate: '2026-06-10' });
+  const byCategory = Object.fromEntries(state.planCategorySupport.map(c => [c.category, c]));
+  assert.equal(byCategory.capacity.knownLogCount, 2);
+  assert.equal(byCategory.capacity.totalLogCount, 3);
+  assert.equal(byCategory.capacity.meanWeight, (0.8 + 0.5) / 2);
+});
+
+test('planCategorySupport: a plan item entirely lacking metadata is unknown, not zero', () => {
+  const G = {
+    profile: { createdAt: '2026-06-10T00:00:00.000Z' },
+    weighting: null,
+    logs: [{ date: '2026-06-10', day: 'Wed', type: 'rest', title: 'Rest', fields: {}, observation: '' }],
+  };
+  const state = computeMeasurementState(G, { asOfDate: '2026-06-10' });
+  for (const c of state.planCategorySupport) {
+    assert.equal(c.knownLogCount, 0);
+    assert.equal(c.meanWeight, null);
+  }
+  assert.equal(state.confidence.planCategorySupport, 'none');
+  assert.ok(state.flags.includes('no_plan_category_weight_data'));
+});
+
+test('planCategorySupport: invalid plan metadata is rejected wholesale, not partially applied', () => {
+  const G = {
+    profile: { createdAt: '2026-06-08T00:00:00.000Z' },
+    weighting: null,
+    logs: [{ date: '2026-06-08', day: 'Mon', type: 'hyrox', title: 'HYROX Class', fields: {}, observation: '' }],
+  };
+  const badWeights = { Mon: { composition: 1.5 } }; // out of range — the whole entry should be rejected
+  const state = computeMeasurementState(G, { asOfDate: '2026-06-08', planCategoryWeights: badWeights });
+  for (const c of state.planCategorySupport) {
+    assert.equal(c.knownLogCount, 0);
+    assert.equal(c.meanWeight, null);
+  }
+});
+
+test('planCategorySupport: legacy logs without planItemId still resolve via day', () => {
+  const G = {
+    profile: { createdAt: '2026-06-08T00:00:00.000Z' },
+    weighting: null,
+    logs: [{ date: '2026-06-08', day: 'Mon', type: 'hyrox', title: 'HYROX Class', fields: { compliance: 'Full' }, observation: '' }],
+  };
+  const state = computeMeasurementState(G, { asOfDate: '2026-06-08' });
+  const byCategory = Object.fromEntries(state.planCategorySupport.map(c => [c.category, c]));
+  assert.equal(byCategory.capacity.knownLogCount, 1);
+  assert.equal(byCategory.capacity.meanWeight, 0.8);
+});
+
+test('scenario 1: default plan category weights populate from the real schedule days', () => {
+  const s = SCENARIOS.highAdherencePositiveResponse;
+  const state = computeMeasurementState(s.G, { asOfDate: s.asOfDate });
+  assert.equal(state.planCategorySupport.length, 4);
+  const byCategory = Object.fromEntries(state.planCategorySupport.map(c => [c.category, c]));
+  assert.ok(byCategory.capacity.knownLogCount > 0);
+  assert.ok(byCategory.capacity.meanWeight > 0);
+  assert.equal(state.confidence.planCategorySupport, 'high');
+  assert.ok(!state.flags.includes('no_plan_category_weight_data'));
 });
 
 test('changeSincePrevious reflects a real delta between two computations', () => {

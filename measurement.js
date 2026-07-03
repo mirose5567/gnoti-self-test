@@ -35,6 +35,24 @@
     wellbeing: ['sleep', 'energy', 'pain'],
   };
 
+  const CATEGORY_KEYS = ['composition', 'performance', 'capacity', 'wellbeing'];
+
+  // Mirrors app.js SCHEDULE.week[*].categoryWeights (app.js:4-16) — how much
+  // each plan item's session type is actually about each category, 0-1,
+  // independent of what the person says matters to them (that's
+  // G.weighting, handled separately by computeCategorySupport below). A
+  // plan item may specify none, some, or all four categories; days with no
+  // entry for a category (like Rest here) are unknown, never zero.
+  const DEFAULT_PLAN_CATEGORY_WEIGHTS = {
+    Mon: { composition: 0.3, performance: 0.6, capacity: 0.8, wellbeing: 0.2 },
+    Tue: { composition: 0.3, performance: 0.6, capacity: 0.5, wellbeing: 0.3 },
+    Thu: { composition: 0.4, performance: 0.7, capacity: 0.2, wellbeing: 0.2 },
+    Fri: { composition: 0.2, performance: 0.5, capacity: 0.4, wellbeing: 0.4 },
+    Sat: { composition: 0.1, performance: 0.1, capacity: 0.3, wellbeing: 0.6 },
+    // Wed/Sun (Rest) intentionally omitted — category_weights are optional
+    // per plan item, and rest days are the common real case of "unset."
+  };
+
   const WINDOWS = [7, 30, null]; // null = all-time
 
   const THRESHOLDS = {
@@ -67,6 +85,28 @@
     if (typeof v === 'string') return v.trim().length > 0;
     if (typeof v === 'number') return !Number.isNaN(v);
     return true;
+  }
+
+  // A plan item's category_weights are optional and, when present, each
+  // value must be a number in [0, 1]. No sum constraint — unlike the
+  // person's goal weighting (percentages summing to 100), there is no
+  // existing precedent requiring these to sum to anything in particular.
+  // undefined/null (not specified at all) is valid; a malformed object is
+  // rejected wholesale rather than partially applied.
+  function validatePlanCategoryWeights(weights) {
+    if (weights === undefined || weights === null) return { valid: true, errors: [] };
+    if (typeof weights !== 'object' || Array.isArray(weights)) {
+      return { valid: false, errors: ['category_weights must be an object, or omitted entirely'] };
+    }
+    const errors = [];
+    for (const key of Object.keys(weights)) {
+      if (!CATEGORY_KEYS.includes(key)) { errors.push(`unknown category "${key}"`); continue; }
+      const v = weights[key];
+      if (typeof v !== 'number' || Number.isNaN(v) || v < 0 || v > 1) {
+        errors.push(`${key} must be a number between 0 and 1, got ${JSON.stringify(v)}`);
+      }
+    }
+    return { valid: errors.length === 0, errors };
   }
 
   // Adapts current storage keys (fields.deltaIn/deltaOut/compliance) into
@@ -231,6 +271,35 @@
     });
   }
 
+  // Category-weighted measurement from what was actually scheduled/
+  // attempted, independent of the field-fill-rate based
+  // computeCategorySupport above. A log's plan item is looked up by day
+  // (always derivable, even for logs predating planItemId — see
+  // normalizeLog) against the *current* schedule, since plan items are a
+  // fixed weekly template with no per-log history to preserve. Missing or
+  // invalid metadata yields meanWeight: null (unknown), never 0 — a 0
+  // would falsely claim "definitely not relevant."
+  function computePlanCategorySupport(normalizedLogs, planCategoryWeightsMap) {
+    const total = normalizedLogs.length;
+    const acc = CATEGORY_KEYS.map(category => ({ category, knownLogCount: 0, sum: 0 }));
+    let logsWithAnyKnownWeight = 0;
+    for (const log of normalizedLogs) {
+      const itemWeights = planCategoryWeightsMap ? planCategoryWeightsMap[log.day] : undefined;
+      const validated = validatePlanCategoryWeights(itemWeights);
+      if (!validated.valid || !itemWeights) continue;
+      let anyKnown = false;
+      for (const entry of acc) {
+        const w = itemWeights[entry.category];
+        if (typeof w === 'number') { entry.knownLogCount++; entry.sum += w; anyKnown = true; }
+      }
+      if (anyKnown) logsWithAnyKnownWeight++;
+    }
+    const perCategory = acc.map(({ category, knownLogCount, sum }) => ({
+      category, knownLogCount, totalLogCount: total, meanWeight: knownLogCount === 0 ? null : sum / knownLogCount,
+    }));
+    return { perCategory, logsWithAnyKnownWeight };
+  }
+
   function sampleSizeConfidence(n) {
     if (n === 0) return 'none';
     if (n < 5) return 'low';
@@ -238,16 +307,17 @@
     return 'high';
   }
 
-  function computeConfidence(dataQuality, allTimeAdherence, allTimeDeltaTrend, hasWeighting) {
+  function computeConfidence(dataQuality, allTimeAdherence, allTimeDeltaTrend, hasWeighting, planLogsWithAnyKnownWeight) {
     return {
       overall: sampleSizeConfidence(dataQuality.totalLogs),
       adherence: sampleSizeConfidence(allTimeAdherence.loggedTrainingDays),
       deltaTrend: sampleSizeConfidence(allTimeDeltaTrend.sampleSize),
       categorySupport: !hasWeighting ? 'none' : sampleSizeConfidence(dataQuality.logsWithCategoryWeights),
+      planCategorySupport: sampleSizeConfidence(planLogsWithAnyKnownWeight),
     };
   }
 
-  function computeFlags(dataQuality, streaksGaps, allTimeAdherence, allTimeDeltaTrend, hasWeighting) {
+  function computeFlags(dataQuality, streaksGaps, allTimeAdherence, allTimeDeltaTrend, hasWeighting, planSupport) {
     const flags = [];
     if (dataQuality.totalLogs === 0) { flags.push('no_logs_yet'); return flags; }
     if (streaksGaps.currentGapDays !== null && streaksGaps.currentGapDays > THRESHOLDS.missingRecentLogsDays) flags.push('missing_recent_logs');
@@ -259,6 +329,7 @@
     if (allTimeAdherence.expectedTrainingDays >= 3 && (nonCompletionCount / allTimeAdherence.expectedTrainingDays) > THRESHOLDS.highMissedRate) flags.push('high_missed_rate');
     if (dataQuality.completeness < THRESHOLDS.lowCompleteness) flags.push('low_data_quality');
     if (hasWeighting && dataQuality.logsWithCategoryWeights === 0) flags.push('no_category_weight_data');
+    if (planSupport.logsWithAnyKnownWeight === 0) flags.push('no_plan_category_weight_data');
     return flags;
   }
 
@@ -309,6 +380,7 @@
     if (!asOfDate) throw new Error('computeMeasurementState requires options.asOfDate');
     const scheduleTypes = options.schedule || DEFAULT_SCHEDULE_TYPES;
     const categoryFieldMap = options.categoryFieldMap || DEFAULT_CATEGORY_FIELD_MAP;
+    const planCategoryWeightsMap = options.planCategoryWeights || DEFAULT_PLAN_CATEGORY_WEIGHTS;
     const previous = options.previousState || (G && G.measurementState) || null;
 
     // Logs dated after asOfDate are excluded so a state computed "as of" a
@@ -325,15 +397,17 @@
     const streaksGaps = computeStreaksGaps(expectedDays, eligibleLogs, asOfDate);
     const hasWeighting = !!(G && G.weighting && G.weighting.weights);
     const categorySupport = computeCategorySupport(eligibleLogs, G && G.weighting, categoryFieldMap);
+    const planSupport = computePlanCategorySupport(eligibleLogs, planCategoryWeightsMap);
 
     const allTimeAdherence = globalAdherence.find(w => w.windowDays === null);
     const allTimeDeltaTrend = deltaTrends.find(w => w.windowDays === null);
-    const confidence = computeConfidence(dataQuality, allTimeAdherence, allTimeDeltaTrend, hasWeighting);
-    const flags = computeFlags(dataQuality, streaksGaps, allTimeAdherence, allTimeDeltaTrend, hasWeighting);
+    const confidence = computeConfidence(dataQuality, allTimeAdherence, allTimeDeltaTrend, hasWeighting, planSupport.logsWithAnyKnownWeight);
+    const flags = computeFlags(dataQuality, streaksGaps, allTimeAdherence, allTimeDeltaTrend, hasWeighting, planSupport);
 
     const state = {
       version: VERSION, computedAt: asOfDate, dataQuality, latestEvent, globalAdherence,
-      deltaTrends, responseRates, streaksGaps, categorySupport, confidence, flags,
+      deltaTrends, responseRates, streaksGaps, categorySupport, planCategorySupport: planSupport.perCategory,
+      confidence, flags,
     };
     state.changeSincePrevious = diffMeasurementState(previous, state);
     return state;
@@ -342,10 +416,14 @@
   const api = {
     computeMeasurementState,
     formatComputedStateForPrompt,
+    validatePlanCategoryWeights,
+    computePlanCategorySupport,
     normalizeLog,
     getExpectedTrainingDays,
     DEFAULT_SCHEDULE_TYPES,
     DEFAULT_CATEGORY_FIELD_MAP,
+    DEFAULT_PLAN_CATEGORY_WEIGHTS,
+    CATEGORY_KEYS,
   };
   global.Measurement = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
